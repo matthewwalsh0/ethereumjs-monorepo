@@ -14,6 +14,7 @@ import type { FeeMarket1559Tx } from './1559/tx.ts'
 import type { AccessList2930Tx } from './2930/tx.ts'
 import type { Blob4844Tx } from './4844/tx.ts'
 import type { EOACode7702Tx } from './7702/tx.ts'
+import type { Frame8141Tx } from './8141/tx.ts'
 import type { LegacyTx } from './legacy/tx.ts'
 /** Union of numeric capability identifiers queryable via {@link TransactionInterface.supports}. */
 export type Capability = (typeof Capability)[keyof typeof Capability]
@@ -52,6 +53,12 @@ export const Capability = {
    * See [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702)
    */
   EIP7702EOACode: 7702,
+
+  /**
+   * Tx is an EIP-8141 frame transaction, validated and paid for by frames
+   * See [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
+   */
+  EIP8141FrameTransaction: 8141,
 }
 
 /**
@@ -161,6 +168,7 @@ export const TransactionType = {
   FeeMarketEIP1559: 2,
   BlobEIP4844: 3,
   EOACodeEIP7702: 4,
+  FrameEIP8141: 6,
 } as const
 
 /**
@@ -174,6 +182,7 @@ export interface Transaction {
   [TransactionType.AccessListEIP2930]: AccessList2930Tx
   [TransactionType.BlobEIP4844]: Blob4844Tx
   [TransactionType.EOACodeEIP7702]: EOACode7702Tx
+  [TransactionType.FrameEIP8141]: Frame8141Tx
 }
 
 /** Any supported typed transaction instance. */
@@ -222,6 +231,15 @@ export function isBlob4844Tx(tx: TypedTransaction): tx is Blob4844Tx {
  */
 export function isEOACode7702Tx(tx: TypedTransaction): tx is EOACode7702Tx {
   return tx.type === TransactionType.EOACodeEIP7702
+}
+
+/**
+ * Type guard to check if transaction is an EIP-8141 frame transaction
+ * @param tx - The transaction to check
+ * @returns true if transaction is Frame EIP-8141 type
+ */
+export function isFrame8141Tx(tx: TypedTransaction): tx is Frame8141Tx {
+  return tx.type === TransactionType.FrameEIP8141
 }
 
 /** Common method surface shared by all transaction classes. */
@@ -322,6 +340,7 @@ export interface TxData {
   [TransactionType.FeeMarketEIP1559]: FeeMarketEIP1559TxData
   [TransactionType.BlobEIP4844]: BlobEIP4844TxData
   [TransactionType.EOACodeEIP7702]: EOACode7702TxData
+  [TransactionType.FrameEIP8141]: FrameEIP8141TxData
 }
 
 /** Plain-object input for any supported transaction type. */
@@ -375,6 +394,16 @@ export function isBlob4844TxData(txData: TypedTxData): txData is BlobEIP4844TxDa
 export function isEOACode7702TxData(txData: TypedTxData): txData is EOACode7702TxData {
   const txType = Number(bytesToBigInt(toBytes(txData.type)))
   return txType === TransactionType.EOACodeEIP7702
+}
+
+/**
+ * Type guard to check if transaction data is EIP-8141 frame transaction data
+ * @param txData - The transaction data to check
+ * @returns true if transaction data is Frame EIP-8141 type
+ */
+export function isFrame8141TxData(txData: TypedTxData): txData is FrameEIP8141TxData {
+  const txType = Number(bytesToBigInt(toBytes(txData.type)))
+  return txType === TransactionType.FrameEIP8141
 }
 
 /**
@@ -511,6 +540,161 @@ export interface EOACode7702TxData extends FeeMarketEIP1559TxData {
   authorizationList?: EOACode7702AuthorizationListBytes | EOACode7702AuthorizationList | never
 }
 
+/**
+ * Execution modes of an EIP-8141 frame.
+ */
+export const FrameMode = {
+  /** Execute the frame as `ENTRY_POINT` */
+  Default: 0,
+  /** Validate the transaction as a static call, approving with `APPROVE` */
+  Verify: 1,
+  /** Execute the frame as the transaction sender */
+  Sender: 2,
+  /** Execute after all other frames (EIP-7906) */
+  PostTx: 3,
+} as const
+
+export type FrameMode = (typeof FrameMode)[keyof typeof FrameMode]
+
+/**
+ * Flags of an EIP-8141 frame. Bits 0-1 hold the approval scope, bit 2 marks
+ * the frame as part of an atomic batch with the following frame.
+ */
+export const FrameFlags = {
+  None: 0x0,
+  ApprovePayment: 0x1,
+  ApproveExecution: 0x2,
+  ApproveExecutionAndPayment: 0x3,
+  ApproveScopeMask: 0x3,
+  AtomicBatch: 0x4,
+} as const
+
+/**
+ * Signature schemes of an EIP-8141 signature list entry.
+ */
+export const FrameSignatureScheme = {
+  /** Not validated by the protocol, read by frames through introspection */
+  Arbitrary: 0,
+  /** `v || r || s` validated by the protocol against the signer */
+  Secp256k1: 1,
+  /** `r || s || x || y` validated by the protocol against the signer */
+  P256: 2,
+} as const
+
+export type FrameSignatureScheme = (typeof FrameSignatureScheme)[keyof typeof FrameSignatureScheme]
+
+/**
+ * Frame of an {@link Frame8141Tx}.
+ */
+export type FrameData = {
+  /** Execution mode, see {@link FrameMode} */
+  mode: BigIntLike
+  /** Approval scope and atomic batch flags, see {@link FrameFlags} */
+  flags?: BigIntLike
+  /** Called account, empty to target the transaction sender */
+  target?: AddressLike | null
+  /** Execution gas budget of the frame */
+  gasLimit?: BigIntLike
+  /** State gas budget of the frame (EIP-8037) */
+  stateGasLimit?: BigIntLike
+  /** Wei transferred from the sender, only allowed in SENDER frames */
+  value?: BigIntLike
+  /** Calldata of the frame */
+  data?: BytesLike
+}
+
+/**
+ * Entry of the signature list of an {@link Frame8141Tx}.
+ */
+export type FrameSignatureData = {
+  /** Signature scheme, see {@link FrameSignatureScheme} */
+  scheme: BigIntLike
+  /** Signer address, empty for the sender, always empty for ARBITRARY entries */
+  signer?: BytesLike
+  /** Signed digest, empty for the canonical signature hash */
+  msg?: BytesLike
+  /** Signature bytes, elided from the canonical signature hash when `msg` is empty */
+  signature?: BytesLike
+}
+
+/**
+ * Normalized frame held by a {@link Frame8141Tx}.
+ */
+export type Frame = {
+  mode: bigint
+  flags: bigint
+  /** Undefined resolves to the transaction sender */
+  target?: Address
+  gasLimit: bigint
+  stateGasLimit: bigint
+  value: bigint
+  data: Uint8Array
+}
+
+/**
+ * Normalized signature list entry held by a {@link Frame8141Tx}.
+ */
+export type FrameSignature = {
+  scheme: bigint
+  signer: Uint8Array
+  msg: Uint8Array
+  signature: Uint8Array
+}
+
+/** Frame as `[mode, flags, target, [gasLimit, stateGasLimit], value, data]` bytes. */
+export type FrameBytes = [
+  Uint8Array,
+  Uint8Array,
+  Uint8Array,
+  [Uint8Array, Uint8Array],
+  Uint8Array,
+  Uint8Array,
+]
+
+/** Signature list entry as `[scheme, signer, msg, signature]` bytes. */
+export type FrameSignatureBytes = [Uint8Array, Uint8Array, Uint8Array, Uint8Array]
+
+/**
+ * {@link Frame8141Tx} data.
+ *
+ * Follows the devnet variant of EIP-8141 that replaces the single nonce
+ * with EIP-8250 nonce keys and authenticates through a signature list.
+ */
+export type FrameEIP8141TxData = {
+  /** The transaction type */
+  type?: BigIntLike
+  /** The transaction's chain ID */
+  chainId?: BigIntLike
+  /** EIP-8250 nonce keys consumed together, `[0]` selects the account nonce */
+  nonceKeys?: BigIntLike[]
+  /** Sequence every selected nonce key must hold (`nonce_seq`) */
+  nonce?: BigIntLike
+  /** Account the transaction is sent from */
+  sender?: AddressLike
+  /** Frames executed in order */
+  frames?: FrameData[] | FrameBytes[]
+  /** Signatures validated by the protocol or read by frames */
+  signatures?: FrameSignatureData[] | FrameSignatureBytes[]
+  /** The maximum inclusion fee per gas */
+  maxPriorityFeePerGas?: BigIntLike
+  /** The maximum total fee per gas */
+  maxFeePerGas?: BigIntLike
+  /** The maximum fee per blob gas, zero without blobs */
+  maxFeePerBlobGas?: BigIntLike
+  /** EIP-4844 versioned hashes of the attached blobs */
+  blobVersionedHashes?: BytesLike[]
+  // Fields of other transaction types, replaced by frames and the signature list
+  /** Derived from the frames, see {@link Frame8141Tx.gasLimit} */
+  gasLimit?: never
+  gasPrice?: never
+  to?: never
+  value?: never
+  data?: never
+  v?: never
+  r?: never
+  s?: never
+}
+
 /** Maps each {@link TransactionType} to its devp2p byte-array encoding. */
 export interface TxValuesArray {
   [TransactionType.Legacy]: LegacyTxValuesArray
@@ -518,7 +702,22 @@ export interface TxValuesArray {
   [TransactionType.FeeMarketEIP1559]: FeeMarketEIP1559TxValuesArray
   [TransactionType.BlobEIP4844]: BlobEIP4844TxValuesArray
   [TransactionType.EOACodeEIP7702]: EOACode7702TxValuesArray
+  [TransactionType.FrameEIP8141]: FrameEIP8141TxValuesArray
 }
+
+/**
+ * Bytes values array for a {@link Frame8141Tx}
+ */
+type FrameEIP8141TxValuesArray = [
+  Uint8Array,
+  Uint8Array[],
+  Uint8Array,
+  Uint8Array,
+  FrameBytes[],
+  FrameSignatureBytes[],
+  [Uint8Array, Uint8Array, Uint8Array],
+  Uint8Array[],
+]
 
 /**
  * Bytes values array for a legacy {@link Transaction}
@@ -645,6 +844,29 @@ export interface JSONTx {
   maxFeePerBlobGas?: PrefixedHexString
   blobVersionedHashes?: PrefixedHexString[]
   yParity?: PrefixedHexString
+  nonceKeys?: PrefixedHexString[]
+  sender?: PrefixedHexString
+  frames?: JSONFrame[]
+  signatures?: JSONFrameSignature[]
+}
+
+/** JSON representation of an EIP-8141 frame. */
+export type JSONFrame = {
+  mode: PrefixedHexString
+  flags: PrefixedHexString
+  target?: PrefixedHexString
+  gasLimit: PrefixedHexString
+  stateGasLimit: PrefixedHexString
+  value: PrefixedHexString
+  data: PrefixedHexString
+}
+
+/** JSON representation of an EIP-8141 signature list entry. */
+export type JSONFrameSignature = {
+  scheme: PrefixedHexString
+  signer: PrefixedHexString
+  msg: PrefixedHexString
+  signature: PrefixedHexString
 }
 
 export type JSONBlobTxNetworkWrapper = JSONTx & {

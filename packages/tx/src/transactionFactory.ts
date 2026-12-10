@@ -4,6 +4,7 @@ import { createFeeMarket1559Tx, createFeeMarket1559TxFromRLP } from './1559/cons
 import { createAccessList2930Tx, createAccessList2930TxFromRLP } from './2930/constructors.ts'
 import { createBlob4844Tx, createBlob4844TxFromRLP } from './4844/constructors.ts'
 import { createEOACode7702Tx, createEOACode7702TxFromRLP } from './7702/constructors.ts'
+import { createFrame8141Tx, createFrame8141TxFromRLP } from './8141/constructors.ts'
 import {
   createLegacyTx,
   createLegacyTxFromBytesArray,
@@ -15,6 +16,7 @@ import {
   isBlob4844TxData,
   isEOACode7702TxData,
   isFeeMarket1559TxData,
+  isFrame8141TxData,
   isLegacyTxData,
 } from './types.ts'
 import { normalizeTxParams } from './util/general.ts'
@@ -47,6 +49,8 @@ export function createTx<T extends TransactionType>(
       return createBlob4844Tx(txData, txOptions) as Transaction[T]
     } else if (isEOACode7702TxData(txData)) {
       return createEOACode7702Tx(txData, txOptions) as Transaction[T]
+    } else if (isFrame8141TxData(txData)) {
+      return createFrame8141Tx(txData, txOptions) as Transaction[T]
     } else {
       throw EthereumJSErrorWithoutCode(
         `Tx instantiation with type ${(txData as TypedTxData)?.type} not supported`,
@@ -76,6 +80,8 @@ export function createTxFromRLP<T extends TransactionType>(
         return createBlob4844TxFromRLP(data, txOptions) as Transaction[T]
       case TransactionType.EOACodeEIP7702:
         return createEOACode7702TxFromRLP(data, txOptions) as Transaction[T]
+      case TransactionType.FrameEIP8141:
+        return createFrame8141TxFromRLP(data, txOptions) as Transaction[T]
       default:
         throw EthereumJSErrorWithoutCode(`TypedTransaction with ID ${data[0]} unknown`)
     }
