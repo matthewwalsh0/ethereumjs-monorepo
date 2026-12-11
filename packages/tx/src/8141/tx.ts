@@ -1,12 +1,13 @@
+import { RLP } from '@ethereumjs/rlp'
 import {
   Address,
   BIGINT_0,
   EthereumJSErrorWithoutCode,
-  MAX_INTEGER,
   bigIntToHex,
   bigIntToUnpaddedBytes,
   bytesToBigInt,
   bytesToHex,
+  concatBytes,
   toBytes,
 } from '@ethereumjs/util'
 import { keccak_256 } from '@noble/hashes/sha3.js'
@@ -14,23 +15,21 @@ import { keccak_256 } from '@noble/hashes/sha3.js'
 import * as EIP2718 from '../capabilities/eip2718.ts'
 import * as EIP8141 from '../capabilities/eip8141.ts'
 import { paramsTx } from '../params.ts'
-import { TransactionType } from '../types.ts'
-import { getCommon, valueOverflowCheck } from '../util/internal.ts'
+import { FrameMode, TransactionType } from '../types.ts'
+import { getCommon, txTypeBytes, valueOverflowCheck } from '../util/internal.ts'
 
 import { createFrame8141Tx } from './constructors.ts'
 
 import type { Common } from '@ethereumjs/common'
-import type { AddressLike } from '@ethereumjs/util'
+import type { AddressLike, BytesLike } from '@ethereumjs/util'
 import type {
   TxData as AllTypesTxData,
   TxValuesArray as AllTypesTxValuesArray,
   Capability,
   Frame,
   FrameBytes,
+  FrameClaim,
   FrameData,
-  FrameSignature,
-  FrameSignatureBytes,
-  FrameSignatureData,
   JSONTx,
   TransactionCache,
   TransactionInterface,
@@ -43,11 +42,10 @@ export type TxData = AllTypesTxData[typeof TransactionType.FrameEIP8141]
 export type TxValuesArray = AllTypesTxValuesArray[typeof TransactionType.FrameEIP8141]
 
 /**
- * Typed transaction executed as a sequence of frames that validate, pay for
- * and perform the sender's calls.
+ * Typed transaction executed as a sequence of frames that prove claims,
+ * validate, pay for and perform the sender's calls.
  *
- * Follows the devnet variant of EIP-8141 that selects EIP-8250 nonce keys and
- * authenticates through a signature list instead of `v`, `r` and `s`.
+ * Signatures are carried by PROOF frames instead of `v`, `r` and `s`.
  *
  * - TransactionType: 6
  * - EIP: [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141)
@@ -57,18 +55,15 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
 
   // Tx data part (part of the RLP)
   public readonly chainId: bigint
-  public readonly nonceKeys: bigint[]
-  /** Sequence every selected nonce key must hold (`nonce_seq`) */
   public readonly nonce: bigint
   public readonly sender: Address
   public readonly frames: Frame[]
-  public readonly signatures: FrameSignature[]
+  /** The maximum total fee in wei covering execution, state and blob gas */
+  public readonly maxFee: bigint
   public readonly maxPriorityFeePerGas: bigint
-  public readonly maxFeePerGas: bigint
-  public readonly maxFeePerBlobGas: bigint
   public readonly blobVersionedHashes: Uint8Array[]
 
-  /** Derived from the frames, see {@link EIP8141.getGasLimit} */
+  /** `max_gas`, derived from the frames, see {@link EIP8141.getMaxGas} */
   public readonly gasLimit: bigint
 
   // Fields of other transaction types, unused by frame transactions
@@ -110,13 +105,11 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
       blobVersionedHashes,
       chainId,
       frames,
-      maxFeePerBlobGas,
-      maxFeePerGas,
+      maxFee,
       maxPriorityFeePerGas,
       nonce,
       nonceKeys,
       sender,
-      signatures,
     } = txData
 
     if (chainId !== undefined && bytesToBigInt(toBytes(chainId)) !== this.common.chainId()) {
@@ -129,55 +122,37 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
       throw EthereumJSErrorWithoutCode('EIP-8141 frame transaction requires a sender')
     }
 
+    if (nonceKeys !== undefined && nonceKeys.length > 0) {
+      throw EthereumJSErrorWithoutCode(
+        'Invalid EIP-8141 frame transaction: nonce keys are reserved and must be empty',
+      )
+    }
+
     this.chainId = this.common.chainId()
-    this.nonceKeys = (nonceKeys ?? [BIGINT_0]).map((key) => bytesToBigInt(toBytes(key)))
     this.nonce = bytesToBigInt(toBytes(nonce))
     this.sender = toAddress(sender)
     this.frames = (frames ?? []).map(toFrame)
-    this.signatures = (signatures ?? []).map(toFrameSignature)
+    this.maxFee = bytesToBigInt(toBytes(maxFee))
     this.maxPriorityFeePerGas = bytesToBigInt(toBytes(maxPriorityFeePerGas))
-    this.maxFeePerGas = bytesToBigInt(toBytes(maxFeePerGas))
-    this.maxFeePerBlobGas = bytesToBigInt(toBytes(maxFeePerBlobGas))
     this.blobVersionedHashes = (blobVersionedHashes ?? []).map((hash) => toBytes(hash))
 
     valueOverflowCheck({
-      maxFeePerBlobGas: this.maxFeePerBlobGas,
-      maxFeePerGas: this.maxFeePerGas,
+      maxFee: this.maxFee,
       maxPriorityFeePerGas: this.maxPriorityFeePerGas,
-      ...Object.fromEntries(this.nonceKeys.map((key, index) => [`nonceKeys[${index}]`, key])),
       ...Object.fromEntries(
         this.frames.map((frame, index) => [`frames[${index}].value`, frame.value]),
       ),
     })
 
-    // EIP-8250 limits the sequence to below 2^64-1
     valueOverflowCheck({ nonce: this.nonce }, 64, true)
 
     for (const frame of this.frames) {
       EIP8141.validateFrameValues(frame)
     }
 
-    for (const hash of this.blobVersionedHashes) {
-      if (hash.length !== 32) {
-        throw EthereumJSErrorWithoutCode('Blob versioned hashes must be 32 bytes')
-      }
-    }
-
-    if (this.maxFeePerGas < this.maxPriorityFeePerGas) {
-      throw EthereumJSErrorWithoutCode(
-        `maxFeePerGas cannot be less than maxPriorityFeePerGas (The total must be the larger of the two) (${this.errorStr()})`,
-      )
-    }
-
     EIP8141.validateStatic(this)
 
-    this.gasLimit = EIP8141.getGasLimit(this)
-
-    if (this.gasLimit * this.maxFeePerGas > MAX_INTEGER) {
-      throw EthereumJSErrorWithoutCode(
-        `gasLimit * maxFeePerGas cannot exceed MAX_INTEGER (2^256-1) (${this.errorStr()})`,
-      )
-    }
+    this.gasLimit = EIP8141.getMaxGas(this)
 
     const freeze = opts?.freeze ?? true
     if (freeze) {
@@ -195,8 +170,7 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * The gas paid for the bytes priced as calldata: the nonce fields, frame
-   * data and signature list fields.
+   * The gas paid for the frame data, with proofs priced at the floor rate.
    * @returns Data gas
    */
   getDataGas(): bigint {
@@ -204,38 +178,58 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * Returns the minimum of the priority fee left by the base fee and maxPriorityFeePerGas.
-   * @param baseFee - Base fee retrieved from block
-   * @returns Effective priority fee
+   * `max_gas`: the gas the payer is charged for in the worst case.
+   * @returns Maximum gas, equal to {@link Frame8141Tx.gasLimit}
    */
-  getEffectivePriorityFee(baseFee: bigint): bigint {
-    if (baseFee > this.maxFeePerGas) {
-      throw EthereumJSErrorWithoutCode('Tx cannot pay baseFee')
-    }
-
-    const remainingFee = this.maxFeePerGas - baseFee
-
-    return this.maxPriorityFeePerGas < remainingFee ? this.maxPriorityFeePerGas : remainingFee
+  getMaxGas(): bigint {
+    return this.gasLimit
   }
 
   /**
-   * The up front amount the payer must have for this transaction to be valid.
+   * The calldata floor, matching the geth devnet: the mandatory costs plus 64 gas per frame data byte.
+   * @returns Floor gas
+   */
+  getFloorGas(): bigint {
+    return EIP8141.getFloorGas(this)
+  }
+
+  /**
+   * The fee required to cover `max_gas` and the blob gas at the given base fees.
+   * The transaction is invalid in a block whose required fee exceeds `maxFee`.
+   * @param baseFee - Base fee per gas of the block
+   * @param blobBaseFee - Blob base fee of the block
+   * @returns Required max fee
+   */
+  getRequiredMaxFee(baseFee: bigint, blobBaseFee: bigint = BIGINT_0): bigint {
+    return this.gasLimit * baseFee + this.getBlobGas() * blobBaseFee
+  }
+
+  /**
+   * The priority fee per gas observed through `GASPRICE` above the base fee.
+   * @param baseFee - Base fee retrieved from block
+   * @param blobBaseFee - Blob base fee of the block
+   * @returns Effective priority fee per gas
+   */
+  getEffectivePriorityFee(baseFee: bigint, blobBaseFee: bigint = BIGINT_0): bigint {
+    return this.getMaxPriorityFee(baseFee, blobBaseFee) / this.gasLimit
+  }
+
+  /**
+   * The amount (`max_cost`) collected from the payer on approval, at most `maxFee`.
    * Frame values are transferred by the frames and not included.
    * @param baseFee - The base fee of the block (will be set to 0 if not provided)
+   * @param blobBaseFee - The blob base fee of the block
    * @returns Upfront cost
    */
-  getUpfrontCost(baseFee: bigint = BIGINT_0): bigint {
-    const inclusionFeePerGas =
-      baseFee + this.maxPriorityFeePerGas < this.maxFeePerGas
-        ? baseFee + this.maxPriorityFeePerGas
-        : this.maxFeePerGas
-
-    return this.gasLimit * inclusionFeePerGas
+  getUpfrontCost(baseFee: bigint = BIGINT_0, blobBaseFee: bigint = BIGINT_0): bigint {
+    return (
+      this.getRequiredMaxFee(baseFee, blobBaseFee) + this.getMaxPriorityFee(baseFee, blobBaseFee)
+    )
   }
 
   /**
-   * The intrinsic execution gas: the base, per-frame, signature, value
-   * transfer and nonce key costs, plus the calldata cost of the charged bytes.
+   * The intrinsic execution gas: the base and per-frame costs, the frame
+   * data cost and the value transfer costs.
    * @returns Intrinsic gas
    */
   getIntrinsicGas(): bigint {
@@ -248,7 +242,7 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
    */
   getMinimumGasLimit(): bigint {
     const intrinsic = this.getIntrinsicGas()
-    const floor = EIP8141.getFloorGas(this)
+    const floor = this.getFloorGas()
 
     return intrinsic > floor ? intrinsic : floor
   }
@@ -264,19 +258,19 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   /**
    * Returns a Uint8Array Array of the raw Bytes of the frame transaction, in order.
    *
-   * Format: `[chainId, nonceKeys, nonceSeq, sender, frames, signatures,
-   * [maxPriorityFeePerGas, maxFeePerGas, maxFeePerBlobGas], blobVersionedHashes]`
+   * Format: `[chainId, nonceKeys, nonce, sender, frames, [maxFee,
+   * maxPriorityFeePerGas], blobVersionedHashes]`
    * @returns Raw values
    */
   raw(): TxValuesArray {
-    return this.rawWithSignatures(EIP8141.signaturesToBytes(this.signatures))
+    return this.rawWithFrames(EIP8141.framesToBytes(this.frames))
   }
 
   /**
    * Returns the serialized encoding of the frame transaction.
    *
-   * Format: `0x06 || rlp([chainId, nonceKeys, nonceSeq, sender, frames, signatures,
-   * [maxPriorityFeePerGas, maxFeePerGas, maxFeePerBlobGas], blobVersionedHashes])`
+   * Format: `0x06 || rlp([chainId, nonceKeys, nonce, sender, frames, [maxFee,
+   * maxPriorityFeePerGas], blobVersionedHashes])`
    * @returns Serialized transaction
    */
   serialize(): Uint8Array {
@@ -284,49 +278,111 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * Returns the serialized payload committed to by signatures: the
-   * transaction with the signature bytes of every entry with an empty `msg`
-   * elided.
+   * Returns the serialized payload committed to by the signature hash: the
+   * transaction with the data of every proof frame replaced by `[claim, len(proof)]`.
    * @returns Serialized payload to sign
    */
   getMessageToSign(): Uint8Array {
-    return EIP2718.serialize(
-      this,
-      this.rawWithSignatures(EIP8141.signaturesToBytes(this.signatures, true)),
-    )
+    return EIP2718.serialize(this, this.rawWithFrames(EIP8141.framesToBytes(this.frames, true)))
   }
 
   /**
-   * Returns the canonical signature hash.
+   * Returns the canonical signature hash (transaction parameter `0x08`). Proofs are
+   * elided, so it only depends on their lengths.
    * @returns Keccak hash of {@link Frame8141Tx.getMessageToSign}
    */
   getHashedMessageToSign(): Uint8Array {
-    const keccakFunction = this.common.customCrypto.keccak256 ?? keccak_256
-    return keccakFunction(this.getMessageToSign())
+    return this.keccak(this.getMessageToSign())
   }
 
   /**
-   * Computes the transaction hash. Unlike other types this does not require
-   * the transaction to be signed, as signatures are part of the payload.
-   * @returns Keccak hash of the serialized transaction
+   * Alias of {@link Frame8141Tx.getHashedMessageToSign}.
+   * @returns Canonical signature hash
+   */
+  sigHash(): Uint8Array {
+    return this.getHashedMessageToSign()
+  }
+
+  /**
+   * Computes the transaction hash binding the signature hash to the proofs:
+   * `keccak(0x06 || rlp([sig_hash, keccak(keccak(proof_0) || ...)]))`.
+   * @returns Transaction hash
    */
   public hash(): Uint8Array {
-    const keccakFunction = this.common.customCrypto.keccak256 ?? keccak_256
-
     if (Object.isFrozen(this)) {
-      this.cache.hash ??= keccakFunction(this.serialize())
+      this.cache.hash ??= this.computeHash()
       return this.cache.hash
     }
 
-    return keccakFunction(this.serialize())
+    return this.computeHash()
   }
 
   /**
-   * Returns the canonical signature hash entries are validated against.
+   * Returns the canonical signature hash claims are resolved against.
    * @returns Signature hash
    */
   public getMessageToVerifySignature(): Uint8Array {
     return this.getHashedMessageToSign()
+  }
+
+  /**
+   * Returns the claims of the proof frames, with a zero `msg` resolved to the
+   * signature hash.
+   * @returns Claims in frame order
+   */
+  getClaims(): FrameClaim[] {
+    return EIP8141.getClaims(this, this.getHashedMessageToSign())
+  }
+
+  /**
+   * Returns the proofs of the proof frames.
+   * @returns Proofs in frame order
+   */
+  getProofs(): Uint8Array[] {
+    return EIP8141.getProofs(this.frames)
+  }
+
+  /**
+   * Replaces the proofs of the proof frames and returns a new transaction.
+   * Each proof must keep the length of the proof it replaces, so the
+   * signature hash is unchanged.
+   * @param proofs - One proof per proof frame, in frame order
+   * @returns New `Frame8141Tx` holding the proofs
+   * @throws If the number or the length of the proofs does not match
+   */
+  withProofs(proofs: BytesLike[]): Frame8141Tx {
+    const current = this.getProofs()
+
+    if (proofs.length !== current.length) {
+      throw EthereumJSErrorWithoutCode(
+        `Expected ${current.length} proofs, one per proof frame, got ${proofs.length}`,
+      )
+    }
+
+    let index = 0
+
+    const frames = this.frames.map((frame): FrameData => {
+      if (frame.mode !== BigInt(FrameMode.Proof)) {
+        return frame
+      }
+
+      const proof = toBytes(proofs[index])
+
+      if (proof.length !== current[index].length) {
+        throw EthereumJSErrorWithoutCode(
+          `Proof ${index} must be ${current[index].length} bytes, got ${proof.length}`,
+        )
+      }
+
+      index++
+
+      return { ...frame, data: concatBytes(frame.data.subarray(0, 64), proof) }
+    })
+
+    return createFrame8141Tx(
+      { ...this.toTxData(), frames },
+      { ...this.txOptions, common: this.common },
+    )
   }
 
   /**
@@ -340,25 +396,11 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * Frame transactions are signed through signature list entries.
-   * @throws Always, use {@link Frame8141Tx.addSignatures}
+   * Frame transactions are signed through proof frames.
+   * @throws Always, use {@link Frame8141Tx.withProofs}
    */
   addSignature(): Frame8141Tx {
-    throw EthereumJSErrorWithoutCode(
-      'Frame8141Tx is signed through signature list entries, use addSignatures',
-    )
-  }
-
-  /**
-   * Replaces the signature list and returns a new transaction instance.
-   * @param signatures - Signature list entries
-   * @returns New `Frame8141Tx` holding the signatures
-   */
-  addSignatures(signatures: FrameSignatureData[] | FrameSignatureBytes[]): Frame8141Tx {
-    return createFrame8141Tx(
-      { ...this.toTxData(), signatures },
-      { ...this.txOptions, common: this.common },
-    )
+    throw EthereumJSErrorWithoutCode('Frame8141Tx is signed through proof frames, use withProofs')
   }
 
   /**
@@ -369,15 +411,12 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
     return {
       type: bigIntToHex(BigInt(this.type)),
       chainId: bigIntToHex(this.chainId),
-      nonceKeys: this.nonceKeys.map(bigIntToHex),
       nonce: bigIntToHex(this.nonce),
       sender: this.sender.toString(),
       frames: EIP8141.framesToJSON(this.frames),
-      signatures: EIP8141.signaturesToJSON(this.signatures),
       gasLimit: bigIntToHex(this.gasLimit),
+      maxFee: bigIntToHex(this.maxFee),
       maxPriorityFeePerGas: bigIntToHex(this.maxPriorityFeePerGas),
-      maxFeePerGas: bigIntToHex(this.maxFeePerGas),
-      maxFeePerBlobGas: bigIntToHex(this.maxFeePerBlobGas),
       blobVersionedHashes: this.blobVersionedHashes.map((hash) => bytesToHex(hash)),
       value: bigIntToHex(this.value),
       data: bytesToHex(this.data),
@@ -385,11 +424,12 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * Returns the list of validation errors of the signature list entries.
+   * Returns the errors of claims proven by the SECP256K1 and P256 protocol
+   * verifiers. Other verifiers are not checked.
    * @returns Array of validation error messages
    */
   getValidationErrors(): string[] {
-    return EIP8141.getSignatureErrors(this, this.getHashedMessageToSign())
+    return EIP8141.getClaimErrors(this, this.getHashedMessageToSign())
   }
 
   /**
@@ -400,9 +440,8 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * Verifies the SECP256K1 and P256 signature list entries. ARBITRARY
-   * entries are validated by frames and always pass.
-   * @returns true if every entry is valid
+   * Verifies the claims of the SECP256K1 and P256 protocol verifiers.
+   * @returns true if every checked claim holds
    */
   verifySignature(): boolean {
     return this.isValid()
@@ -417,21 +456,19 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * Frame transactions are signed through signature list entries.
-   * @throws Always, use {@link Frame8141Tx.addSignatures}
+   * Frame transactions are signed through proof frames.
+   * @throws Always, use {@link Frame8141Tx.withProofs}
    */
   sign(): Frame8141Tx {
-    throw EthereumJSErrorWithoutCode(
-      'Frame8141Tx is signed through signature list entries, use addSignatures',
-    )
+    throw EthereumJSErrorWithoutCode('Frame8141Tx is signed through proof frames, use withProofs')
   }
 
   /**
-   * Indicates whether every signature list entry holds signature bytes.
-   * @returns true if all entries are signed
+   * Indicates whether every proof frame holds a proof that is not a zero-filled placeholder.
+   * @returns true if all proofs are set
    */
   public isSigned(): boolean {
-    return this.signatures.every((entry) => entry.signature.length > 0)
+    return this.getProofs().every((proof) => proof.some((byte) => byte !== 0))
   }
 
   /**
@@ -446,22 +483,44 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
       hash = 'error'
     }
 
-    return `tx type=${this.type} hash=${hash} sender=${this.sender} nonce=${this.nonce} maxFeePerGas=${this.maxFeePerGas} maxPriorityFeePerGas=${this.maxPriorityFeePerGas}`
+    return `tx type=${this.type} hash=${hash} sender=${this.sender} nonce=${this.nonce} maxFee=${this.maxFee} maxPriorityFeePerGas=${this.maxPriorityFeePerGas}`
   }
 
-  private rawWithSignatures(signatures: FrameSignatureBytes[]): TxValuesArray {
+  private computeHash(): Uint8Array {
+    const witnessHash = EIP8141.getWitnessHash(this.frames, (msg) => this.keccak(msg))
+
+    return this.keccak(
+      concatBytes(txTypeBytes(this.type), RLP.encode([this.getHashedMessageToSign(), witnessHash])),
+    )
+  }
+
+  private getBlobGas(): bigint {
+    return BigInt(this.blobVersionedHashes.length) * this.common.param('frameTxGasPerBlob')
+  }
+
+  private getMaxPriorityFee(baseFee: bigint, blobBaseFee: bigint): bigint {
+    const tip = this.maxPriorityFeePerGas * this.gasLimit
+    const available = this.maxFee - this.getRequiredMaxFee(baseFee, blobBaseFee)
+
+    if (available < BIGINT_0) {
+      return BIGINT_0
+    }
+
+    return tip < available ? tip : available
+  }
+
+  private keccak(msg: Uint8Array): Uint8Array {
+    return (this.common.customCrypto.keccak256 ?? keccak_256)(msg)
+  }
+
+  private rawWithFrames(frames: FrameBytes[]): TxValuesArray {
     return [
       bigIntToUnpaddedBytes(this.chainId),
-      this.nonceKeys.map(bigIntToUnpaddedBytes),
+      [],
       bigIntToUnpaddedBytes(this.nonce),
       this.sender.bytes,
-      EIP8141.framesToBytes(this.frames),
-      signatures,
-      [
-        bigIntToUnpaddedBytes(this.maxPriorityFeePerGas),
-        bigIntToUnpaddedBytes(this.maxFeePerGas),
-        bigIntToUnpaddedBytes(this.maxFeePerBlobGas),
-      ],
+      frames,
+      [bigIntToUnpaddedBytes(this.maxFee), bigIntToUnpaddedBytes(this.maxPriorityFeePerGas)],
       this.blobVersionedHashes,
     ]
   }
@@ -470,14 +529,11 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
     return {
       blobVersionedHashes: this.blobVersionedHashes,
       chainId: this.chainId,
-      frames: EIP8141.framesToBytes(this.frames),
-      maxFeePerBlobGas: this.maxFeePerBlobGas,
-      maxFeePerGas: this.maxFeePerGas,
+      frames: this.frames,
+      maxFee: this.maxFee,
       maxPriorityFeePerGas: this.maxPriorityFeePerGas,
       nonce: this.nonce,
-      nonceKeys: this.nonceKeys,
       sender: this.sender,
-      signatures: EIP8141.signaturesToBytes(this.signatures),
     }
   }
 }
@@ -492,6 +548,10 @@ function toFrame(frame: FrameData | FrameBytes): Frame {
 
     if (!Array.isArray(limits) || limits.length !== 2) {
       throw EthereumJSErrorWithoutCode('Invalid EIP-8141 frame: limits must be a 2-item list')
+    }
+
+    if (Array.isArray(data)) {
+      throw EthereumJSErrorWithoutCode('Invalid EIP-8141 frame: data must be bytes')
     }
 
     return {
@@ -520,20 +580,5 @@ function toFrame(frame: FrameData | FrameBytes): Frame {
     stateGasLimit: bytesToBigInt(toBytes(frame.stateGasLimit)),
     value: bytesToBigInt(toBytes(frame.value)),
     data: toBytes(frame.data),
-  }
-}
-
-function toFrameSignature(entry: FrameSignatureData | FrameSignatureBytes): FrameSignature {
-  if (Array.isArray(entry)) {
-    const [scheme, signer, msg, signature] = entry
-
-    return { scheme: bytesToBigInt(scheme), signer, msg, signature }
-  }
-
-  return {
-    scheme: bytesToBigInt(toBytes(entry.scheme)),
-    signer: toBytes(entry.signer),
-    msg: toBytes(entry.msg),
-    signature: toBytes(entry.signature),
   }
 }

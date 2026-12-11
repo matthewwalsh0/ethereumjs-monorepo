@@ -780,7 +780,7 @@ export const eipsDict: EIPsDict = {
     requiredEIPs: [2929],
   },
   /**
-   * Description : Frame transaction (devnet variant with EIP-8250 keyed nonces and a signature list)
+   * Description : Frame transaction (with PROOF frames)
    * URL         : https://eips.ethereum.org/EIPS/eip-8141
    * Status      : Draft
    */

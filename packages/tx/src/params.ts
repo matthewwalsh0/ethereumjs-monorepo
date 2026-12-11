@@ -128,21 +128,16 @@ export const paramsTx: ParamsDict = {
    * constants (see evm params block).
    */
   /**
-   * Frame transaction (devnet variant with EIP-8250 keyed nonces and a signature list).
-   * Intrinsic gas is computed from these constants instead of `txGas`.
+   * Frame transaction. Intrinsic gas is computed from these constants instead of `txGas`.
    */
   8141: {
-    frameTxArbitrarySignatureGas: 100, // Per ARBITRARY signature entry
-    frameTxCostFloorPerToken: 16, // Calldata floor cost per token (EIP-7976)
-    frameTxIntrinsicGas: 12000, // Base cost of a frame transaction (TX_BASE)
-    frameTxKeyedNonceAccessGas: 12100, // Per non-zero EIP-8250 nonce key (COLD_STORAGE_ACCESS + STORAGE_WRITE)
+    frameTxFloorGasPerByte: 64, // Calldata floor per frame data byte (EIP-7976 FLOOR_GAS_PER_BYTE)
+    frameTxGasPerBlob: 131072, // Blob gas per versioned hash (EIP-4844 GAS_PER_BLOB)
+    frameTxIntrinsicGas: 12000, // Base cost of a frame transaction (FRAME_TX_INTRINSIC_COST)
     frameTxMaxFrames: 64, // Maximum number of frames
     frameTxMaxGas: 16777216, // Cap on max(intrinsic + execution budgets, calldata floor) (EIP-7825)
-    frameTxMaxNonceKeys: 16, // Maximum number of EIP-8250 nonce keys
-    frameTxP256SignatureGas: 6700, // Per P256 signature entry
-    frameTxPerFrameGas: 475, // Per frame
-    frameTxSecp256k1SignatureGas: 2800, // Per SECP256K1 signature entry
-    frameTxTokenPerNonZeroByte: 4, // Calldata floor tokens per charged byte (EIP-7623)
+    frameTxPerFrameGas: 475, // Per frame (FRAME_TX_PER_FRAME_COST)
+    frameTxStandardTokenCost: 4, // Per calldata token (EIP-7976 STANDARD_TOKEN_COST)
     frameTxValueCost: 6000, // Per value-bearing frame targeting another account (EIP-2780 TX_VALUE_COST)
   },
   8037: {

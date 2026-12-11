@@ -550,8 +550,8 @@ export const FrameMode = {
   Verify: 1,
   /** Execute the frame as the transaction sender */
   Sender: 2,
-  /** Execute after all other frames (EIP-7906) */
-  PostTx: 3,
+  /** Prove the claim `key || msg` with the verifier at the target, leading the frame list */
+  Proof: 3,
 } as const
 
 export type FrameMode = (typeof FrameMode)[keyof typeof FrameMode]
@@ -570,20 +570,6 @@ export const FrameFlags = {
 } as const
 
 /**
- * Signature schemes of an EIP-8141 signature list entry.
- */
-export const FrameSignatureScheme = {
-  /** Not validated by the protocol, read by frames through introspection */
-  Arbitrary: 0,
-  /** `v || r || s` validated by the protocol against the signer */
-  Secp256k1: 1,
-  /** `r || s || x || y` validated by the protocol against the signer */
-  P256: 2,
-} as const
-
-export type FrameSignatureScheme = (typeof FrameSignatureScheme)[keyof typeof FrameSignatureScheme]
-
-/**
  * Frame of an {@link Frame8141Tx}.
  */
 export type FrameData = {
@@ -593,28 +579,30 @@ export type FrameData = {
   flags?: BigIntLike
   /** Called account, empty to target the transaction sender */
   target?: AddressLike | null
-  /** Execution gas budget of the frame */
+  /** Execution gas budget of the frame (`limits.execution`) */
   gasLimit?: BigIntLike
-  /** State gas budget of the frame (EIP-8037) */
+  /** State gas budget of the frame (`limits.state`, EIP-8037) */
   stateGasLimit?: BigIntLike
   /** Wei transferred from the sender, only allowed in SENDER frames */
   value?: BigIntLike
-  /** Calldata of the frame */
+  /** Calldata of the frame, `key || msg || proof` for PROOF frames */
   data?: BytesLike
 }
 
 /**
- * Entry of the signature list of an {@link Frame8141Tx}.
+ * Input of {@link createProofFrame}.
  */
-export type FrameSignatureData = {
-  /** Signature scheme, see {@link FrameSignatureScheme} */
-  scheme: BigIntLike
-  /** Signer address, empty for the sender, always empty for ARBITRARY entries */
-  signer?: BytesLike
-  /** Signed digest, empty for the canonical signature hash */
+export type ProofFrameData = {
+  /** Verifier proving the claim, e.g. a protocol verifier */
+  verifier: AddressLike
+  /** Non-zero claim key, an address is left-padded to 32 bytes */
+  key: BytesLike
+  /** Claimed message, zero (default) for the canonical signature hash */
   msg?: BytesLike
-  /** Signature bytes, elided from the canonical signature hash when `msg` is empty */
-  signature?: BytesLike
+  /** Proof bytes, or its length to build a zero-filled placeholder */
+  proof: BytesLike | number
+  /** Execution gas budget, defaults to the protocol verifier gas */
+  gasLimit?: BigIntLike
 }
 
 /**
@@ -632,16 +620,17 @@ export type Frame = {
 }
 
 /**
- * Normalized signature list entry held by a {@link Frame8141Tx}.
+ * Claim of a proof frame, with a zero `msg` resolved to the signature hash.
  */
-export type FrameSignature = {
-  scheme: bigint
-  signer: Uint8Array
+export type FrameClaim = {
+  /** Resolved frame target */
+  verifier: Address
+  key: Uint8Array
   msg: Uint8Array
-  signature: Uint8Array
+  proof: Uint8Array
 }
 
-/** Frame as `[mode, flags, target, [gasLimit, stateGasLimit], value, data]` bytes. */
+/** Frame as `[mode, flags, target, [execution, state], value, data]` bytes. */
 export type FrameBytes = [
   Uint8Array,
   Uint8Array,
@@ -651,42 +640,34 @@ export type FrameBytes = [
   Uint8Array,
 ]
 
-/** Signature list entry as `[scheme, signer, msg, signature]` bytes. */
-export type FrameSignatureBytes = [Uint8Array, Uint8Array, Uint8Array, Uint8Array]
-
 /**
  * {@link Frame8141Tx} data.
- *
- * Follows the devnet variant of EIP-8141 that replaces the single nonce
- * with EIP-8250 nonce keys and authenticates through a signature list.
  */
 export type FrameEIP8141TxData = {
   /** The transaction type */
   type?: BigIntLike
   /** The transaction's chain ID */
   chainId?: BigIntLike
-  /** EIP-8250 nonce keys consumed together, `[0]` selects the account nonce */
+  /** Reserved, must be empty */
   nonceKeys?: BigIntLike[]
-  /** Sequence every selected nonce key must hold (`nonce_seq`) */
+  /** Nonce of the sender */
   nonce?: BigIntLike
   /** Account the transaction is sent from */
   sender?: AddressLike
-  /** Frames executed in order */
+  /** Frames executed in order, proof frames first */
   frames?: FrameData[] | FrameBytes[]
-  /** Signatures validated by the protocol or read by frames */
-  signatures?: FrameSignatureData[] | FrameSignatureBytes[]
-  /** The maximum inclusion fee per gas */
+  /** The maximum total fee in wei covering execution, state and blob gas */
+  maxFee?: BigIntLike
+  /** The EIP-1559 priority fee per gas */
   maxPriorityFeePerGas?: BigIntLike
-  /** The maximum total fee per gas */
-  maxFeePerGas?: BigIntLike
-  /** The maximum fee per blob gas, zero without blobs */
-  maxFeePerBlobGas?: BigIntLike
   /** EIP-4844 versioned hashes of the attached blobs */
   blobVersionedHashes?: BytesLike[]
-  // Fields of other transaction types, replaced by frames and the signature list
+  // Fields of other transaction types, replaced by frames and fees
   /** Derived from the frames, see {@link Frame8141Tx.gasLimit} */
   gasLimit?: never
   gasPrice?: never
+  maxFeePerGas?: never
+  maxFeePerBlobGas?: never
   to?: never
   value?: never
   data?: never
@@ -714,8 +695,7 @@ type FrameEIP8141TxValuesArray = [
   Uint8Array,
   Uint8Array,
   FrameBytes[],
-  FrameSignatureBytes[],
-  [Uint8Array, Uint8Array, Uint8Array],
+  [Uint8Array, Uint8Array],
   Uint8Array[],
 ]
 
@@ -844,10 +824,10 @@ export interface JSONTx {
   maxFeePerBlobGas?: PrefixedHexString
   blobVersionedHashes?: PrefixedHexString[]
   yParity?: PrefixedHexString
+  maxFee?: PrefixedHexString
   nonceKeys?: PrefixedHexString[]
   sender?: PrefixedHexString
   frames?: JSONFrame[]
-  signatures?: JSONFrameSignature[]
 }
 
 /** JSON representation of an EIP-8141 frame. */
@@ -859,14 +839,6 @@ export type JSONFrame = {
   stateGasLimit: PrefixedHexString
   value: PrefixedHexString
   data: PrefixedHexString
-}
-
-/** JSON representation of an EIP-8141 signature list entry. */
-export type JSONFrameSignature = {
-  scheme: PrefixedHexString
-  signer: PrefixedHexString
-  msg: PrefixedHexString
-  signature: PrefixedHexString
 }
 
 export type JSONBlobTxNetworkWrapper = JSONTx & {

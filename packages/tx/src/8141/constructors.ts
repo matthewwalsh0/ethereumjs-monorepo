@@ -18,8 +18,7 @@ import type { TxData, TxValuesArray } from './tx.ts'
 /**
  * Instantiate an EIP-8141 frame transaction from a plain data object.
  *
- * `chainId` defaults from {@link TxOptions.common} when omitted, `nonceKeys`
- * defaults to `[0]` to select the account nonce.
+ * `chainId` defaults from {@link TxOptions.common} when omitted.
  *
  * @throws If EIP-8141 is not activated on the common
  * @throws If fee, value or nonce fields overflow
@@ -32,51 +31,36 @@ export function createFrame8141Tx(txData: TxData, opts: TxOptions = {}) {
 /**
  * Instantiate an EIP-8141 frame transaction from devp2p byte-array encoding.
  *
- * Format: `[chainId, nonceKeys, nonceSeq, sender, frames, signatures,
- * [maxPriorityFeePerGas, maxFeePerGas, maxFeePerBlobGas], blobVersionedHashes]`
+ * Format: `[chainId, nonceKeys, nonce, sender, frames, [maxFee,
+ * maxPriorityFeePerGas], blobVersionedHashes]`
  *
- * @throws If the values array length is not 8
+ * @throws If the values array length is not 7
  * @throws If list fields are not lists or scalar fields are lists
  * @throws If numeric fields contain leading zeroes
  * @throws If constructor validation fails (see {@link createFrame8141Tx})
  */
 export function createFrame8141TxFromBytesArray(values: TxValuesArray, opts: TxOptions = {}) {
-  if (values.length !== 8) {
-    throw EthereumJSErrorWithoutCode(
-      'Invalid EIP-8141 transaction. Only expecting 8 values (signatures are part of the payload).',
-    )
+  if (values.length !== 7) {
+    throw EthereumJSErrorWithoutCode('Invalid EIP-8141 transaction. Only expecting 7 values.')
   }
 
-  const [chainId, nonceKeys, nonce, sender, frames, signatures, fees, blobVersionedHashes] = values
+  const [chainId, nonceKeys, nonce, sender, frames, fees, blobVersionedHashes] = values
 
-  validateNotArray({ chainId, nonce })
+  validateNotArray({ chainId, nonce, sender })
 
-  for (const [name, value] of Object.entries({
-    blobVersionedHashes,
-    fees,
-    frames,
-    nonceKeys,
-    signatures,
-  })) {
+  for (const [name, value] of Object.entries({ blobVersionedHashes, fees, frames, nonceKeys })) {
     if (!Array.isArray(value)) {
       throw EthereumJSErrorWithoutCode(`Invalid EIP-8141 transaction: ${name} must be a list`)
     }
   }
 
-  if (fees.length !== 3) {
-    throw EthereumJSErrorWithoutCode('Invalid EIP-8141 transaction: fees must hold 3 values')
+  if (fees.length !== 2) {
+    throw EthereumJSErrorWithoutCode('Invalid EIP-8141 transaction: fees must hold 2 values')
   }
 
-  const [maxPriorityFeePerGas, maxFeePerGas, maxFeePerBlobGas] = fees
+  const [maxFee, maxPriorityFeePerGas] = fees
 
-  validateNoLeadingZeroes({
-    chainId,
-    nonce,
-    maxPriorityFeePerGas,
-    maxFeePerGas,
-    maxFeePerBlobGas,
-    ...Object.fromEntries(nonceKeys.map((key, index) => [`nonceKeys[${index}]`, key])),
-  })
+  validateNoLeadingZeroes({ chainId, nonce, maxFee, maxPriorityFeePerGas })
 
   for (const [index, frame] of frames.entries()) {
     if (!Array.isArray(frame) || frame.length !== 6) {
@@ -93,14 +77,6 @@ export function createFrame8141TxFromBytesArray(values: TxValuesArray, opts: TxO
     })
   }
 
-  for (const [index, entry] of signatures.entries()) {
-    if (!Array.isArray(entry) || entry.length !== 4) {
-      throw EthereumJSErrorWithoutCode(`Invalid EIP-8141 signature ${index}: expected 4 values`)
-    }
-
-    validateNoLeadingZeroes({ scheme: entry[0] })
-  }
-
   return new Frame8141Tx(
     {
       chainId: bytesToBigInt(chainId),
@@ -108,10 +84,8 @@ export function createFrame8141TxFromBytesArray(values: TxValuesArray, opts: TxO
       nonce,
       sender,
       frames,
-      signatures,
+      maxFee,
       maxPriorityFeePerGas,
-      maxFeePerGas,
-      maxFeePerBlobGas,
       blobVersionedHashes,
     },
     opts,
@@ -121,8 +95,8 @@ export function createFrame8141TxFromBytesArray(values: TxValuesArray, opts: TxO
 /**
  * Instantiate an EIP-8141 frame transaction from RLP-serialized bytes.
  *
- * Format: `0x06 || rlp([chainId, nonceKeys, nonceSeq, sender, frames, signatures,
- * [maxPriorityFeePerGas, maxFeePerGas, maxFeePerBlobGas], blobVersionedHashes])`
+ * Format: `0x06 || rlp([chainId, nonceKeys, nonce, sender, frames, [maxFee,
+ * maxPriorityFeePerGas], blobVersionedHashes])`
  *
  * @throws If the leading type byte is not `0x06`
  * @throws If RLP decode result is not an array
