@@ -6,22 +6,22 @@ export const SECP256K1_VERIFIER: PrefixedHexString = '0x000000000000000000000000
 /** Protocol verifier of leanSPHINCS claims, `key` = keccak256(pk), `proof` = `pk || signature` (36 + 5646 bytes) */
 export const LEANSPHINCS_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a3'
 
-/** PoC protocol verifier of ML-DSA-44 claims, `key` = keccak256(pk), `proof` = `pk || signature` */
-export const MLDSA44_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a4'
+/** PoC protocol verifier of ML-DSA-65 claims, `key` = keccak256(pk), `proof` = `pk || signature` */
+export const MLDSA65_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a4'
 
 /** PoC protocol verifier of SLH-DSA-SHA2-128s claims, `key` = public key, `proof` = signature */
 export const SLHDSA_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a5'
 
 export const SECP256K1_VERIFIER_GAS = 3000
 export const LEANSPHINCS_VERIFIER_GAS = 21200
-export const MLDSA44_VERIFIER_GAS = 4500
+export const MLDSA65_VERIFIER_GAS = 6500
 export const SLHDSA_VERIFIER_GAS = 30000
 
 /** Gas cost of each protocol verifier, keyed by lowercase address. */
 export const PROTOCOL_VERIFIER_GAS: Readonly<Record<string, number>> = {
   [SECP256K1_VERIFIER]: SECP256K1_VERIFIER_GAS,
   [LEANSPHINCS_VERIFIER]: LEANSPHINCS_VERIFIER_GAS,
-  [MLDSA44_VERIFIER]: MLDSA44_VERIFIER_GAS,
+  [MLDSA65_VERIFIER]: MLDSA65_VERIFIER_GAS,
   [SLHDSA_VERIFIER]: SLHDSA_VERIFIER_GAS,
 }
 

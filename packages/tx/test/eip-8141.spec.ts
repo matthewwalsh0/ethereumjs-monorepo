@@ -17,7 +17,7 @@ import {
   FrameFlags,
   FrameMode,
   LEANSPHINCS_VERIFIER,
-  MLDSA44_VERIFIER,
+  MLDSA65_VERIFIER,
   SECP256K1_VERIFIER,
   SLHDSA_VERIFIER,
   TransactionType,
@@ -261,7 +261,7 @@ describe('[Frame8141Tx]', () => {
       getTxData({
         frames: [
           createProofFrame({ verifier: SECP256K1_VERIFIER, key: SENDER.bytes, proof: proofs[0] }),
-          createProofFrame({ verifier: MLDSA44_VERIFIER, key: `0x${'aa'.repeat(32)}`, proof: 0 }),
+          createProofFrame({ verifier: MLDSA65_VERIFIER, key: `0x${'aa'.repeat(32)}`, proof: 0 }),
           ...getFrames().slice(1),
         ],
       }),
@@ -341,7 +341,7 @@ describe('[Frame8141Tx]', () => {
 
     assert.strictEqual(getProtocolVerifierGas(SECP256K1_VERIFIER), 3000)
     assert.strictEqual(getProtocolVerifierGas(LEANSPHINCS_VERIFIER), 21200)
-    assert.strictEqual(getProtocolVerifierGas(MLDSA44_VERIFIER), 4500)
+    assert.strictEqual(getProtocolVerifierGas(MLDSA65_VERIFIER), 6500)
     assert.strictEqual(getProtocolVerifierGas(SLHDSA_VERIFIER), 30000)
     assert.isUndefined(getProtocolVerifierGas(EXPIRY_VERIFIER))
 
