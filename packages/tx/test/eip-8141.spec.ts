@@ -8,7 +8,6 @@ import {
   hexToBytes,
   setLengthLeft,
 } from '@ethereumjs/util'
-import { p256 } from '@noble/curves/nist.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { assert, describe, it } from 'vitest'
@@ -19,7 +18,6 @@ import {
   FrameMode,
   LEANSPHINCS_VERIFIER,
   MLDSA44_VERIFIER,
-  P256_VERIFIER,
   SECP256K1_VERIFIER,
   SLHDSA_VERIFIER,
   TransactionType,
@@ -60,7 +58,7 @@ const GETH_SECP256K1 = {
   signedHash: '0xd4ea25a10047fe5e74a9ca1adb0e8991f505c61a16144ac75abfae53c6a4ed33',
   sigHash: '0x9761da65b34a5b6dcb115053ffb96cfe6cdf88faff21d68be9b66d08c9830de8',
   intrinsicGas: BigInt(21660),
-  floorGas: BigInt(30588),
+  floorGas: BigInt(29920),
   maxGas: BigInt(395760),
 }
 
@@ -69,7 +67,7 @@ const GETH_CONTRACT = {
   sigHash: '0x95d8cedc8a7966ab73b8c32d9b4a5418b69a77298092bdbdb4b492eb78fa82b8',
   hash: '0xc44dcf4ae1401c882009432a7e5565f7c5dfc0d5006fd5f092fd80130cd60fd1',
   intrinsicGas: BigInt(13770),
-  floorGas: BigInt(17622),
+  floorGas: BigInt(19488),
   maxGas: BigInt(93870),
 }
 
@@ -297,8 +295,8 @@ describe('[Frame8141Tx]', () => {
     // transfer: 31 * 4 + 5 * 16, 0x0011: 4 + 16
     assert.strictEqual(tx.getDataGas(), BigInt(176 + 320 + 1040 + 204 + 20))
     assert.strictEqual(tx.getIntrinsicGas(), mandatory + BigInt(1760))
-    // 64 per frame data byte: 129 + 0 + 36 + 2
-    assert.strictEqual(tx.getFloorGas(), mandatory + BigInt(64 * 167))
+    // 12000 + 64 per encoded frame byte: 163 + 12 + 70 + 35
+    assert.strictEqual(tx.getFloorGas(), BigInt(12000 + 64 * 280))
     // Standard: intrinsic + 3100 + 50000 + 100000 + 21000 + 200000
     assert.strictEqual(tx.getMaxGas(), BigInt(21660 + 374100))
     assert.strictEqual(tx.getMinimumGasLimit(), tx.getFloorGas())
@@ -342,8 +340,7 @@ describe('[Frame8141Tx]', () => {
     )
 
     assert.strictEqual(getProtocolVerifierGas(SECP256K1_VERIFIER), 3000)
-    assert.strictEqual(getProtocolVerifierGas(P256_VERIFIER), 6900)
-    assert.strictEqual(getProtocolVerifierGas(LEANSPHINCS_VERIFIER), 13200)
+    assert.strictEqual(getProtocolVerifierGas(LEANSPHINCS_VERIFIER), 21200)
     assert.strictEqual(getProtocolVerifierGas(MLDSA44_VERIFIER), 4500)
     assert.strictEqual(getProtocolVerifierGas(SLHDSA_VERIFIER), 30000)
     assert.isUndefined(getProtocolVerifierGas(EXPIRY_VERIFIER))
@@ -368,7 +365,7 @@ describe('[Frame8141Tx]', () => {
     )
   })
 
-  it('verifies secp256k1 and P256 claims', () => {
+  it('verifies secp256k1 claims', () => {
     const unsigned = createFrame8141Tx(getTxData(), { common })
     const vrs = signSecp256k1(unsigned.sigHash())
 
@@ -393,29 +390,6 @@ describe('[Frame8141Tx]', () => {
     const highS = new Uint8Array(vrs)
     highS[0] = 2
     assert.include(unsigned.withProofs([highS]).getValidationErrors()[0], 'invalid secp256k1')
-
-    const p256Key = hexToBytes(`0x${'47'.repeat(32)}`)
-    const publicKey = p256.getPublicKey(p256Key, false).subarray(1)
-    const p256Tx = createFrame8141Tx(
-      getTxData({
-        frames: [
-          createProofFrame({
-            verifier: P256_VERIFIER,
-            key: keccak_256(publicKey).subarray(12),
-            proof: 128,
-          }),
-          ...getFrames().slice(1),
-        ],
-      }),
-      { common },
-    )
-    const signature = p256.sign(p256Tx.sigHash(), p256Key, { prehash: false, lowS: true })
-    const signed = p256Tx.withProofs([concatBytes(signature, publicKey)])
-    assert.isTrue(signed.verifySignature(), signed.getValidationErrors().join(', '))
-
-    const tampered = concatBytes(signature, publicKey)
-    tampered[0] ^= 1
-    assert.isFalse(p256Tx.withProofs([tampered]).verifySignature())
   })
 
   it('rejects sign and addSignature', () => {

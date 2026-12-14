@@ -3,10 +3,7 @@ import type { PrefixedHexString } from '@ethereumjs/util'
 /** Protocol verifier of secp256k1 claims, `key` = signer address, `proof` = `v || r || s` */
 export const SECP256K1_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a1'
 
-/** Protocol verifier of P-256 claims, `key` = public key address, `proof` = `r || s || qx || qy` */
-export const P256_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a2'
-
-/** Protocol verifier of leanSPHINCS claims, `key` = public key, `proof` = signature (7740 bytes) */
+/** Protocol verifier of leanSPHINCS claims, `key` = keccak256(pk), `proof` = `pk || signature` (36 + 5646 bytes) */
 export const LEANSPHINCS_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a3'
 
 /** PoC protocol verifier of ML-DSA-44 claims, `key` = keccak256(pk), `proof` = `pk || signature` */
@@ -16,15 +13,13 @@ export const MLDSA44_VERIFIER: PrefixedHexString = '0x00000000000000000000000000
 export const SLHDSA_VERIFIER: PrefixedHexString = '0x00000000000000000000000000000000000081a5'
 
 export const SECP256K1_VERIFIER_GAS = 3000
-export const P256_VERIFIER_GAS = 6900
-export const LEANSPHINCS_VERIFIER_GAS = 13200
+export const LEANSPHINCS_VERIFIER_GAS = 21200
 export const MLDSA44_VERIFIER_GAS = 4500
 export const SLHDSA_VERIFIER_GAS = 30000
 
 /** Gas cost of each protocol verifier, keyed by lowercase address. */
 export const PROTOCOL_VERIFIER_GAS: Readonly<Record<string, number>> = {
   [SECP256K1_VERIFIER]: SECP256K1_VERIFIER_GAS,
-  [P256_VERIFIER]: P256_VERIFIER_GAS,
   [LEANSPHINCS_VERIFIER]: LEANSPHINCS_VERIFIER_GAS,
   [MLDSA44_VERIFIER]: MLDSA44_VERIFIER_GAS,
   [SLHDSA_VERIFIER]: SLHDSA_VERIFIER_GAS,

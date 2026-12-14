@@ -186,7 +186,7 @@ export class Frame8141Tx implements TransactionInterface<typeof TransactionType.
   }
 
   /**
-   * The calldata floor, matching the geth devnet: the mandatory costs plus 64 gas per frame data byte.
+   * The calldata floor: the base cost plus 64 gas per byte of every encoded frame.
    * @returns Floor gas
    */
   getFloorGas(): bigint {

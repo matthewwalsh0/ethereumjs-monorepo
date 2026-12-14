@@ -131,7 +131,7 @@ export const paramsTx: ParamsDict = {
    * Frame transaction. Intrinsic gas is computed from these constants instead of `txGas`.
    */
   8141: {
-    frameTxFloorGasPerByte: 64, // Calldata floor per frame data byte (EIP-7976 FLOOR_GAS_PER_BYTE)
+    frameTxFloorGasPerByte: 64, // Calldata floor per encoded frame byte (EIP-8141 FLOOR_GAS_PER_BYTE)
     frameTxGasPerBlob: 131072, // Blob gas per versioned hash (EIP-4844 GAS_PER_BLOB)
     frameTxIntrinsicGas: 12000, // Base cost of a frame transaction (FRAME_TX_INTRINSIC_COST)
     frameTxMaxFrames: 64, // Maximum number of frames

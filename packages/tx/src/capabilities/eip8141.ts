@@ -1,3 +1,4 @@
+import { RLP } from '@ethereumjs/rlp'
 import {
   Address,
   BIGINT_0,
@@ -16,10 +17,9 @@ import {
   publicToAddress,
   setLengthLeft,
 } from '@ethereumjs/util'
-import { p256 } from '@noble/curves/nist.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 
-import { EXPIRY_VERIFIER, P256_VERIFIER, SECP256K1_VERIFIER } from '../8141/constants.ts'
+import { EXPIRY_VERIFIER, SECP256K1_VERIFIER } from '../8141/constants.ts'
 import { FrameFlags, FrameMode } from '../types.ts'
 
 import type { Common } from '@ethereumjs/common'
@@ -28,13 +28,10 @@ import type { Frame, FrameBytes, FrameClaim, JSONFrame } from '../types.ts'
 const CLAIM_LENGTH = 64
 const EXPIRY_DATA_LENGTH = 8
 const FLAGS_LIMIT = BigInt(0x8)
-const P256_ORDER = p256.Point.CURVE().n
-const P256_ORDER_DIV_2 = P256_ORDER >> BigInt(1)
 const PROOF = BigInt(FrameMode.Proof)
 const VERSIONED_HASH_VERSION_KZG = 0x01
 
 const EXPIRY_VERIFIER_ADDRESS = new Address(hexToBytes(EXPIRY_VERIFIER))
-const P256_VERIFIER_ADDRESS = new Address(hexToBytes(P256_VERIFIER))
 const SECP256K1_VERIFIER_ADDRESS = new Address(hexToBytes(SECP256K1_VERIFIER))
 
 /**
@@ -289,15 +286,20 @@ export function getIntrinsicGas(tx: FrameTxFields): bigint {
 }
 
 /**
- * Returns the calldata floor (`calldata_floor_gas`), matching the geth
- * devnet: the mandatory costs plus 64 gas per frame data byte.
+ * Returns the calldata floor (`calldata_floor_gas`): the base cost plus 64 gas
+ * per byte of every frame as encoded in the payload, `sum(len(rlp(frame)))`.
  * @param tx - Frame transaction fields
  * @returns Floor gas
  */
 export function getFloorGas(tx: FrameTxFields): bigint {
-  const length = tx.frames.reduce((total, frame) => total + frame.data.length, 0)
+  const length = framesToBytes(tx.frames).reduce(
+    (total, frame) => total + RLP.encode(frame).length,
+    0,
+  )
 
-  return getMandatoryGas(tx) + BigInt(length) * tx.common.param('frameTxFloorGasPerByte')
+  return (
+    tx.common.param('frameTxIntrinsicGas') + BigInt(length) * tx.common.param('frameTxFloorGasPerByte')
+  )
 }
 
 /**
@@ -330,8 +332,8 @@ export function getMaxGas(tx: FrameTxFields): bigint {
 }
 
 /**
- * Validates the claims of proof frames targeting the SECP256K1 and P256
- * protocol verifiers. Other verifiers are not checked.
+ * Validates the claims of proof frames targeting the SECP256K1 protocol
+ * verifier. Other verifiers are not checked.
  * @param tx - Frame transaction fields
  * @param sigHash - Canonical signature hash
  * @returns Error messages, empty when every checked claim holds
@@ -429,36 +431,6 @@ function getClaimError(common: Common, claim: FrameClaim): string | undefined {
         : 'signer mismatch'
     } catch {
       return 'invalid secp256k1 proof'
-    }
-  }
-
-  if (verifier.equals(P256_VERIFIER_ADDRESS)) {
-    if (proof.length !== 128) {
-      return 'invalid P256 proof length'
-    }
-
-    const r = bytesToBigInt(proof.subarray(0, 32))
-    const s = bytesToBigInt(proof.subarray(32, 64))
-    const publicKey = proof.subarray(64, 128)
-
-    if (r <= BIGINT_0 || s <= BIGINT_0 || r >= P256_ORDER || s > P256_ORDER_DIV_2) {
-      return 'invalid P256 proof values'
-    }
-
-    if (!equalsBytes(setLengthLeft(keccak_256(publicKey).subarray(12), 32), key)) {
-      return 'signer mismatch'
-    }
-
-    try {
-      const isValid = p256.verify(
-        proof.subarray(0, 64),
-        msg,
-        concatBytes(new Uint8Array([4]), publicKey),
-        { lowS: false, prehash: false },
-      )
-      return isValid ? undefined : 'invalid P256 proof'
-    } catch {
-      return 'invalid P256 proof'
     }
   }
 
